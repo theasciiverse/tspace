@@ -7,6 +7,8 @@ mod game;
 mod hud;
 mod input;
 mod lan;
+#[cfg(test)]
+mod measure;
 mod net;
 mod proto;
 mod render;
@@ -37,8 +39,8 @@ In the game, H shows the controls.
   --host            host a game (LAN players find it; Tab shows an invite ticket)
   --join            look for games on the local network
   --join TICKET     join a host by its invite ticket (works across the internet)
-  --arena NAME      foundry (big, up to eight), lattice (pillars, four to six)
-                    or hollow (small, two to four)
+  --arena NAME      foundry, carousel or causeway (big, up to eight),
+                    lattice (four to six), hollow or warren (two to four)
   --teams           Red against Blue instead of everyone for themselves
   --name NAME       your pilot name (saved; default: your login name)
   --bots N          bots in your games, 0-7 (default 5)
@@ -48,6 +50,9 @@ In the game, H shows the controls.
   --skill LEVEL     easy, medium or hard (default medium)
   --ship NAME       dart, lance, anvil or weaver (default lance)
   --mute            no sound
+  --fps N           frames a second, 10-60 (default 60; fewer over a slow line)
+  --seed N          the same bots and the same luck every time
+  --quit-after N    stop by itself after N seconds (recordings, tests)
   --version
 
 Session log: $XDG_STATE_HOME/tspace/session.log (~/.local/state/...),
@@ -77,11 +82,14 @@ struct Args {
     start: Start,
     settings: Settings,
     mute: bool,
+    /// Time between frames; the game itself always runs at 60 steps a second.
+    frame: Duration,
+    quit_after: Option<f32>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut a = Args { start: Start::Title, settings: Settings::load(), mute: false };
+    let mut a = Args { start: Start::Title, settings: Settings::load(), mute: false, frame: FRAME, quit_after: None };
     let mut i = 0;
     let value = |i: usize, flag: &str| args.get(i + 1).filter(|v| !v.starts_with("--")).cloned().ok_or(format!("{flag} needs a value"));
     while i < args.len() {
@@ -113,7 +121,23 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--arena" => {
                 let v = value(i, "--arena")?.to_lowercase();
-                a.settings.arena = arena::BUILTIN.iter().map(|(id, _)| *id).find(|id| *id == v).ok_or(format!("--arena {v}: try foundry, lattice or hollow"))?;
+                a.settings.arena = arena::BUILTIN.iter().map(|(id, _)| *id).find(|id| *id == v).ok_or(format!("--arena {v}: try {}", arena::ids().join(", ")))?;
+                i += 1;
+            }
+            "--quit-after" => {
+                let v = value(i, "--quit-after")?;
+                a.quit_after = Some(v.parse().map_err(|_| format!("--quit-after {v}: not a number"))?);
+                i += 1;
+            }
+            "--seed" => {
+                let v = value(i, "--seed")?;
+                a.settings.seed = Some(v.parse().map_err(|_| format!("--seed {v}: not a number"))?);
+                i += 1;
+            }
+            "--fps" => {
+                let v = value(i, "--fps")?;
+                let n = v.parse::<f32>().map_err(|_| format!("--fps {v}: not a number"))?;
+                a.frame = Duration::from_secs_f32(1.0 / if n >= 10.0 { n.min(60.0) } else { 10.0 });
                 i += 1;
             }
             "--bots" => {
@@ -163,7 +187,7 @@ fn main() -> ExitCode {
     let mut input = Input::new(kitty);
     input.open_pad();
     let mut game = Game::new(args.start, args.settings, kitty);
-    let result = run(&mut terminal, &mut game, &mut input, &mut audio);
+    let result = run(&mut terminal, &mut game, &mut input, &mut audio, args.frame, args.quit_after);
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     if kitty {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
@@ -182,7 +206,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, input: &mut Input, audio: &mut audio::Audio) -> io::Result<()> {
+fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, input: &mut Input, audio: &mut audio::Audio, frame: Duration, quit_after: Option<f32>) -> io::Result<()> {
     let mut last = Instant::now();
     let mut acc = 0.0f32;
     let mut snapshot = Instant::now();
@@ -206,7 +230,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, input: &mut Inp
         while acc >= DT {
             acc -= DT;
             game.tick(input, audio);
-            if game.exit {
+            if game.exit || quit_after.is_some_and(|q| game.time >= q) {
                 return Ok(());
             }
         }
@@ -236,8 +260,8 @@ fn run(terminal: &mut ratatui::DefaultTerminal, game: &mut Game, input: &mut Inp
             }
         }
         let spent = frame_start.elapsed();
-        if spent < FRAME {
-            let _ = event::poll(FRAME - spent)?;
+        if spent < frame {
+            let _ = event::poll(frame - spent)?;
         }
     }
 }

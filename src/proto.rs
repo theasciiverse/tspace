@@ -11,7 +11,8 @@ use crate::world::{Controls, Event, State};
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any incompatible change; the host turns away other versions.
-pub const VERSION: u32 = 6;
+/// 7: the 0.4.0 ships fly differently, and guests predict their own ship.
+pub const VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Msg {

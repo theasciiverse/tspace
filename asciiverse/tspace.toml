@@ -1,9 +1,8 @@
-# DRAFT for hub/catalog/tspace.toml (not in the hub yet: David's call)
 schema_version = 1
 id = "tspace"
 kind = "game"
 title = "tspace"
-description = "Zero-friction arena dogfights drawn in Braille: four ships, bombs, mines and pickups, against bots or friends over the LAN or the internet"
+description = "No friction, no brakes, no mercy: fly one of four ships through six glowing arenas of bombs, mines and bouncing shots, against bots or friends across your network or the internet."
 year = 2026
 new = true
 # MIT (David, 2026-11-07); the adapted Zubspace code is MIT too
@@ -33,12 +32,11 @@ gamepad = true
 glyphs = ["braille"]
 system_deps = ["libasound2", "libudev1"]
 
-# 100x30, `tspace --demo --teams` (eight bots, Red against Blue), scores
-# card at about 28-33 s
-# (asciiverse/record-preview.sh)
+# 100x30, `tspace --demo` in three arenas, 11 s each: Carousel, Causeway in
+# teams, Warren (asciiverse/record-preview.sh)
 [media]
 cast = "asciiverse/tspace.cast"
-thumbnail_at = 12.0
+thumbnail_at = 22.1
 
 [release]
 source = "github"

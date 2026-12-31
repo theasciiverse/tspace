@@ -25,9 +25,10 @@ cargo run --release -- --join          # find games on this network
 cargo run --release -- --join TICKET   # join across the internet
 cargo run --release -- --demo          # watch eight bots
 cargo run --release -- --bots 7 --skill hard --ship weaver
-cargo run --release -- --arena hollow --bots 2   # the small arena
+cargo run --release -- --arena warren --bots 2   # one of the small arenas
 cargo run --release -- --teams --play            # Red against Blue
 cargo run --release -- --name Ace                # your pilot name (remembered)
+cargo run --release -- --fps 30                  # fewer frames, for a slow line
 ```
 
 You need a truecolour terminal with UTF-8, at least 60x20; 100x30 or bigger
@@ -68,21 +69,36 @@ list are used; `TSPACE_ANY_PAD=1` accepts any.
 
 ## Arenas
 
-- **Foundry:** 160x160 tiles, for up to eight. Corner bases, a ring in
-  the middle with pickups inside it.
+- **Carousel:** 120x120 tiles, for four to eight. Broken rings round a
+  hub, with a gap never quite where you want it. Where a first game starts.
+- **Foundry:** 160x160, for up to eight. Corner bases, hot seams in the
+  floor, and a ring in the middle with pickups inside it.
+- **Causeway:** 168x64, for six to eight. Three long lanes, made for teams.
 - **Lattice:** 128x96, for four to six. A field of pillars to bank shots
   off and hide behind, around a block in the middle.
 - **Hollow:** 96x72, for two to four. A corridor round the edge and a
   hall in the middle.
+- **Warren:** 88x64, for two to four. Burrows dug in solid rock.
+
+Arrows on the edge of the screen point to ships just outside it.
 
 ## Ships
 
 | | |
 |---|---|
-| **Dart** | fast and fragile, quick light guns, one mine |
-| **Lance** | the all-rounder, twin guns |
-| **Anvil** | slow and tough, heavy bouncing bombs |
-| **Weaver** | lays four mines, and its shots bounce off walls |
+| **Dart** | quick, twitchy and fragile: there before you know it. One mine |
+| **Lance** | the all-rounder: long drifts and twin guns |
+| **Anvil** | a freight train: slow to turn, slow to start, hard to stop, with bouncing bombs |
+| **Weaver** | turns on a coin and stops in half a second, but never goes fast. Four mines, and its shots bank off walls |
+
+A ship that smokes is nearly out of energy.
+
+## Bots
+
+*Easy* bots wander and shoot straight at you. *Medium* and *hard* ones
+hunt by radar, slide sideways while their guns recover, run for a pickup
+or for cover when hurt, dodge shots, steer round mines and, in a team,
+help whoever is already in a fight.
 
 ## Pickups
 

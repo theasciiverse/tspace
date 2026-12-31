@@ -1,21 +1,27 @@
-//! Computer pilots. Each bot looks at the world as a player would, then
-//! produces the same `Controls` a person's keyboard does.
+//! Computer pilots. Each bot looks at the world as a player would (its
+//! screen and the radar), then produces the same `Controls` a person's
+//! keyboard does.
 //!
 //! - In a fight: face the target's predicted position (lead for the shot's
-//!   speed and both ships' motion), fire when lined up and energy allows,
-//!   bomb from closer in, keep a preferred distance.
-//! - Otherwise: fly to a pickup, the last place an enemy was seen, or a
-//!   random spot, following a breadth-first path field over the tiles.
-//! - Nearly out of energy in a fight (medium and hard): turn tail at full
-//!   speed, now and then dropping a mine behind.
+//!   speed and both ships' motion) and fire a burst, only at what would be
+//!   on the screen of a person flying there. When the burst has eaten its
+//!   energy: slide sideways round the target, in the open and off the
+//!   walls, or over a pickup, until there is enough for the next one.
+//! - Nearly out of energy (medium and hard): break off, to a pickup or to
+//!   a spot the foes can't see, now and then dropping a mine behind, and
+//!   come back once recovered.
+//! - Otherwise: the last place a foe was seen, a pickup on the way, or the
+//!   nearest foe on the radar, following a breadth-first path field.
+//! - In a team: go for the foe a teammate is already busy with, and don't
+//!   stray alone.
 //! - Long trips with a full tank: afterburner.
-//! - A foe's shot about to hit (within half a second): slip forward or
-//!   back along the heading, off its line, still aiming (hard always,
-//!   medium on half its looks, easy never).
+//! - A foe's shot about to hit, or a foe's mine ahead: slip forward or back
+//!   along the heading, off its line (hard always, medium on half its
+//!   looks, easy never).
 //! - Always: brake before flying into a wall.
 //!
-//! Difficulty changes only reaction time, aim error and how much energy a
-//! bot dares to spend, never ship stats.
+//! Difficulty changes reaction time, aim error, energy kept back and which
+//! of the tricks above a bot knows, never ship stats.
 
 use crate::arena::{Arena, TILE};
 use crate::ships::{self, Kind};
@@ -67,11 +73,34 @@ pub struct Brain {
     was_alive: bool,
     /// Dodging shots this look (hard: always, medium: some looks).
     dodges: bool,
+    /// The burst is spent: sliding until the tank is good for another.
+    sliding: bool,
+    slide_for: f32,
+    /// Broken off, out of sight until recovered.
+    resting: bool,
+    /// Which way round a target we slide: 1 or -1.
+    side: f32,
 }
 
 impl Brain {
     pub fn new(level: Level, seed: u32) -> Brain {
-        Brain { level, rng: seed | 1, look: 0.0, target: None, aim_err: 0.0, goal: None, field: Vec::new(), field_age: 99.0, last_seen: None, was_alive: false, dodges: false }
+        Brain {
+            level,
+            rng: seed | 1,
+            look: 0.0,
+            target: None,
+            aim_err: 0.0,
+            goal: None,
+            field: Vec::new(),
+            field_age: 99.0,
+            last_seen: None,
+            was_alive: false,
+            dodges: false,
+            sliding: false,
+            slide_for: 0.0,
+            resting: false,
+            side: 1.0,
+        }
     }
 
     fn rand(&mut self) -> f32 {
@@ -98,87 +127,150 @@ impl Brain {
             self.goal = None;
             return c;
         }
+        if !self.was_alive {
+            (self.sliding, self.resting, self.last_seen) = (false, false, None);
+        }
         self.was_alive = true;
         let (react, err, reserve) = self.level.skill();
         self.look -= dt;
         self.field_age += dt;
         if self.look <= 0.0 {
             self.look = react * (0.7 + 0.6 * self.rand());
-            self.target = pick_target(w, me, p);
+            self.target = pick_target(w, me, p, self.target);
             self.aim_err = (self.rand() * 2.0 - 1.0) * err;
             self.dodges = match self.level {
                 Level::Easy => false,
                 Level::Medium => self.rand() < 0.5,
                 Level::Hard => true,
             };
+            if self.rand() < 0.06 {
+                self.side = -self.side;
+            }
         }
         if let Some(t) = self.target.and_then(|t| w.player(t)).filter(|t| t.alive) {
-            self.last_seen = Some((t.x, t.y));
+            self.last_seen = Some((t.x + t.vx * 0.5, t.y + t.vy * 0.5));
         } else {
             self.target = None;
         }
 
         let st = p.kind.stats();
+        let tank = p.energy / p.max_energy;
+        let clever = self.level != Level::Easy;
+        // the burst: down to the reserve, then slide until well over it
+        self.sliding = if self.sliding { tank < reserve + 0.3 } else { tank < reserve };
+        // a sitting duck now and then remembers to move
+        if clever && self.target.is_some() && p.speed() < 70.0 && self.rand() < dt * 1.5 {
+            self.sliding = true;
+            self.slide_for = 0.5;
+        }
+        self.slide_for -= dt;
+        self.sliding |= self.slide_for > 0.0;
+        // out of it altogether: hide until recovered
+        let was_resting = self.resting;
+        self.resting = clever && if self.resting { tank < 0.7 } else { tank < 0.2 && self.target.is_some() };
+        if self.resting != was_resting {
+            self.goal = None;
+        }
+
         let mut c = Controls::default();
         let mut aim: Option<f32> = None;
-        // nearly out of energy and under fire: break off and run
-        let fleeing = self.target.is_some() && p.energy < p.max_energy * 0.22 && self.level != Level::Easy;
-        if fleeing {
-            let t = w.player(self.target.unwrap()).unwrap();
-            let (dx, dy) = (p.x - t.x, p.y - t.y);
-            let d = dx.hypot(dy).max(1.0);
-            let cruise = st.top_speed;
-            let (dvx, dvy) = (dx / d * cruise - p.vx, dy / d * cruise - p.vy);
-            let want = turns(dvx, dvy);
-            aim = Some(want);
-            c.thrust = wrap(want - p.orient).abs() < 0.12;
-            // drop a mine behind on the way out, now and then
-            c.mine = d < 160.0 && p.energy > st.mine_cost * 1.05 && self.rand() < 0.03;
-            self.goal = None;
+        // turn to `v` (a wanted change of velocity) and push
+        let push = |c: &mut Controls, aim: &mut Option<f32>, v: (f32, f32), lined: f32| {
+            if v.0.hypot(v.1) > 25.0 {
+                let want = turns(v.0, v.1);
+                *aim = Some(want);
+                c.thrust = wrap(want - p.orient).abs() < lined;
+            }
+        };
+        if self.resting {
+            if self.goal.is_none() || self.field_age > 1.2 {
+                self.choose_shelter(w, me, p);
+            }
+            let at_rest = self.at_goal(p);
+            let dir = if at_rest { None } else { self.waypoint(w, p) };
+            match dir {
+                Some(d) => {
+                    let cruise = st.top_speed;
+                    push(&mut c, &mut aim, (d.0 * cruise - p.vx, d.1 * cruise - p.vy), 0.1);
+                }
+                None if p.speed() > 50.0 => push(&mut c, &mut aim, (-p.vx, -p.vy), 0.1),
+                // in cover: watch the way we came
+                None => aim = self.last_seen.map(|(x, y)| turns(x - p.x, y - p.y)),
+            }
+            if let Some(t) = self.target.and_then(|t| w.player(t)) {
+                let d = (t.x - p.x).hypot(t.y - p.y);
+                c.mine = d < 190.0 && p.energy > st.mine_cost * 1.05 && self.rand() < 0.03;
+            }
         } else if let Some(t) = self.target.and_then(|t| w.player(t)) {
             let (dx, dy) = (t.x - p.x, t.y - p.y);
-            let dist = dx.hypot(dy);
-            let (lx, ly) = lead((dx, dy), (t.vx - p.vx, t.vy - p.vy), st.gun.speed);
-            let want = turns(lx, ly) + self.aim_err;
-            let diff = wrap(want - p.orient);
-            aim = Some(want);
-            let spare = p.energy > p.max_energy * reserve;
-            let range = st.gun.speed * st.gun.life * 0.85;
-            c.fire = diff.abs() < 0.02 && dist < range && spare;
-            c.bomb = diff.abs() < 0.03 && dist < 360.0 && p.energy > p.max_energy * 0.75 && p.bomb_cd <= 0.0;
-            c.mine = dist < 110.0 && p.energy > p.max_energy * 0.6 && self.rand() < if p.kind == Kind::Weaver { 0.05 } else { 0.01 };
-            // keep a preferred distance, moving along the line we face
+            let dist = dx.hypot(dy).max(1.0);
+            let (nx, ny) = (dx / dist, dy / dist);
+            // keep a preferred distance
             let keep = match p.kind {
                 Kind::Dart => 170.0,
-                Kind::Lance => 250.0,
-                Kind::Anvil => 290.0,
-                Kind::Weaver => 230.0,
+                Kind::Lance => 230.0,
+                Kind::Anvil => 260.0,
+                Kind::Weaver => 200.0,
             };
-            let closing = (p.vx * dx + p.vy * dy) / dist.max(1.0);
-            if diff.abs() < 0.15 {
-                c.thrust = dist > keep + 50.0 && closing < 220.0;
-                c.reverse = dist < keep - 50.0 && closing > -160.0;
+            if self.sliding && clever {
+                // round the target sideways, in or out to our distance, off
+                // the walls, or by way of a pickup close at hand
+                let near = nearest_pickup(w, p, 320.0).filter(|&(x, y)| w.arena.clear_line((p.x, p.y), (x, y)));
+                let v = match near {
+                    Some((x, y)) => {
+                        let d = (x - p.x).hypot(y - p.y).max(1.0);
+                        ((x - p.x) / d, (y - p.y) / d)
+                    }
+                    None => {
+                        let radial = ((dist - keep) / 120.0).clamp(-1.0, 1.0);
+                        let (wx, wy) = off_walls(&w.arena, p.x, p.y);
+                        let v = (-ny * self.side + nx * radial + wx * 1.2, nx * self.side + ny * radial + wy * 1.2);
+                        let l = v.0.hypot(v.1).max(0.1);
+                        (v.0 / l, v.1 / l)
+                    }
+                };
+                let cruise = st.top_speed * 0.8;
+                push(&mut c, &mut aim, (v.0 * cruise - p.vx, v.1 * cruise - p.vy), 0.1);
+                if aim.is_none() {
+                    aim = Some(turns(dx, dy));
+                }
+                // an open wall ahead: the other way round
+                if !w.arena.clear_line((p.x, p.y), (p.x + v.0 * 110.0, p.y + v.1 * 110.0)) && self.rand() < 0.1 {
+                    self.side = -self.side;
+                }
+            } else {
+                let (lx, ly) = lead((dx, dy), (t.vx - p.vx, t.vy - p.vy), st.gun.speed);
+                let want = turns(lx, ly) + self.aim_err;
+                let diff = wrap(want - p.orient);
+                aim = Some(want);
+                // close enough to be on a person's screen
+                let reach = (st.gun.speed * st.gun.life * 0.85).min(SIGHT);
+                c.fire = diff.abs() < 0.02 && dist < reach && !self.sliding && t.guard <= 0.0;
+                c.bomb = diff.abs() < 0.03 && dist < 340.0 && p.energy > p.max_energy * 0.75 && p.bomb_cd <= 0.0 && t.guard <= 0.0;
+                c.mine = dist < 110.0 && p.energy > p.max_energy * 0.6 && self.rand() < if p.kind == Kind::Weaver { 0.05 } else { 0.01 };
+                let closing = p.vx * nx + p.vy * ny;
+                if diff.abs() < 0.15 {
+                    c.thrust = dist > keep + 50.0 && closing < 240.0;
+                    c.reverse = dist < keep - 50.0 && closing > -160.0;
+                }
+                // far off: burn in
+                c.burn = c.thrust && dist > SIGHT && tank > 0.85;
             }
             self.goal = None;
         } else {
             // travel
-            if self.goal.is_none() || self.field_age > 3.0 || self.at_goal(p) {
-                self.choose_goal(w, p);
+            if self.goal.is_none() || self.field_age > 2.0 || self.at_goal(p) {
+                self.choose_goal(w, me, p);
             }
             if let Some(dir) = self.waypoint(w, p) {
-                let cruise = st.top_speed * 0.7;
-                let (dvx, dvy) = (dir.0 * cruise - p.vx, dir.1 * cruise - p.vy);
-                if dvx.hypot(dvy) > 25.0 {
-                    let want = turns(dvx, dvy);
-                    aim = Some(want);
-                    c.thrust = wrap(want - p.orient).abs() < 0.07;
-                    // a long way to go and energy to spare: burn
-                    let far = self.goal.is_some_and(|g| {
-                        let (gx, gy) = Arena::centre(g);
-                        (gx - p.x).hypot(gy - p.y) > 600.0
-                    });
-                    c.burn = c.thrust && far && p.energy > p.max_energy * 0.9;
-                }
+                let cruise = st.top_speed * 0.85;
+                push(&mut c, &mut aim, (dir.0 * cruise - p.vx, dir.1 * cruise - p.vy), 0.07);
+                // a long way to go and energy to spare: burn
+                let far = self.goal.is_some_and(|g| {
+                    let (gx, gy) = Arena::centre(g);
+                    (gx - p.x).hypot(gy - p.y) > 600.0
+                });
+                c.burn = c.thrust && far && tank > 0.8;
             }
         }
         // a shot about to hit us: slip forward or back, off its line
@@ -212,33 +304,77 @@ impl Brain {
         })
     }
 
-    fn choose_goal(&mut self, w: &World, p: &Player) {
+    fn go(&mut self, a: &Arena, goal: (usize, usize)) {
+        self.goal = Some(goal);
+        self.field = path_field(a, goal);
+        self.field_age = 0.0;
+    }
+
+    /// Where to when nobody is in sight.
+    fn choose_goal(&mut self, w: &World, me: usize, p: &Player) {
         let a = &w.arena;
-        let mut goal = None;
         if let Some((x, y)) = self.last_seen.take() {
-            goal = Some(((x / TILE) as usize, (y / TILE) as usize));
-        }
-        if goal.is_none() && self.rand() < 0.6 {
-            goal = w
-                .s
-                .spots
-                .iter()
-                .filter(|s| s.ready.is_some())
-                .map(|s| (s.tile.0 as usize, s.tile.1 as usize))
-                .min_by_key(|&t| {
-                    let (x, y) = Arena::centre(t);
-                    (x - p.x).hypot(y - p.y) as i32
-                });
-        }
-        while goal.is_none() {
-            let t = ((self.rand() * a.w as f32) as usize, (self.rand() * a.h as f32) as usize);
-            if !a.wall(t.0 as i32, t.1 as i32) && open_around(a, t) {
-                goal = Some(t);
+            let t = ((x / TILE) as usize, (y / TILE) as usize);
+            if !a.wall(t.0 as i32, t.1 as i32) {
+                return self.go(a, t);
             }
         }
-        self.goal = goal;
-        self.field = path_field(a, goal.unwrap());
-        self.field_age = 0.0;
+        // the hunt: foes as the radar shows them, those near a teammate first
+        let far = |x: f32, y: f32| (x - p.x).hypot(y - p.y);
+        let mates: Vec<&Player> = w.s.players.iter().enumerate().filter(|&(j, _)| j != me && w.s.teams && !w.foes(me, j)).filter_map(|(_, q)| q.as_ref()).filter(|q| q.alive).collect();
+        let foe = (0..w.s.players.len())
+            .filter(|&j| w.foes(me, j))
+            .filter_map(|j| w.player(j))
+            .filter(|q| q.alive && q.shroud <= 0.0)
+            .map(|q| (far(q.x, q.y) + mates.iter().map(|m| (m.x - q.x).hypot(m.y - q.y)).fold(f32::MAX, f32::min).min(1500.0) * 0.6, q))
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, q)| q);
+        let foe_far = foe.map_or(f32::MAX, |q| far(q.x, q.y));
+        // easy bots wander half the time; the others always have a plan
+        let wander = self.rand() < match self.level { Level::Easy => 0.5, Level::Medium => 0.15, Level::Hard => 0.0 };
+        let want = if wander { 0.0 } else { foe_far * 0.5 };
+        let goal = if let Some((x, y)) = nearest_pickup(w, p, want.max(300.0)) { Some((x, y)) } else { foe.filter(|_| !wander).map(|q| (q.x, q.y)) };
+        if let Some((x, y)) = goal {
+            return self.go(a, (((x / TILE) as usize).min(a.w - 1), ((y / TILE) as usize).min(a.h - 1)));
+        }
+        loop {
+            let t = ((self.rand() * a.w as f32) as usize, (self.rand() * a.h as f32) as usize);
+            if t.0 < a.w && t.1 < a.h && !a.wall(t.0 as i32, t.1 as i32) && open_around(a, t) {
+                return self.go(a, t);
+            }
+        }
+    }
+
+    /// A pickup no foe is nearer to, or a spot the foes can't see.
+    fn choose_shelter(&mut self, w: &World, me: usize, p: &Player) {
+        let a = &w.arena;
+        let mut foes: Vec<(f32, f32)> = (0..w.s.players.len()).filter(|&j| w.foes(me, j)).filter_map(|j| w.player(j)).filter(|q| q.alive && q.shroud <= 0.0).map(|q| (q.x, q.y)).collect();
+        foes.sort_by(|x, y| (x.0 - p.x).hypot(x.1 - p.y).total_cmp(&(y.0 - p.x).hypot(y.1 - p.y)));
+        foes.truncate(3);
+        if let Some((x, y)) = nearest_pickup(w, p, 450.0)
+            && foes.iter().all(|f| (f.0 - x).hypot(f.1 - y) > (p.x - x).hypot(p.y - y))
+        {
+            return self.go(a, ((x / TILE) as usize, (y / TILE) as usize));
+        }
+        let mut best: Option<(f32, (usize, usize))> = None;
+        for _ in 0..70 {
+            let (ang, r) = (self.rand() * TAU, 60.0 + 420.0 * self.rand());
+            let (x, y) = (p.x + ang.sin() * r, p.y - ang.cos() * r);
+            let t = ((x / TILE).floor() as i32, (y / TILE).floor() as i32);
+            if a.wall(t.0, t.1) || !open_around(a, (t.0 as usize, t.1 as usize)) {
+                continue;
+            }
+            let seen = foes.iter().filter(|&&f| a.clear_line(f, (x, y))).count() as f32;
+            let close = foes.iter().map(|f| (f.0 - x).hypot(f.1 - y)).fold(900.0, f32::min);
+            let score = seen * 600.0 + r * 1.2 - close * 0.8;
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, (t.0 as usize, t.1 as usize)));
+            }
+        }
+        match best {
+            Some((_, t)) => self.go(a, t),
+            None => self.go(a, ((p.x / TILE) as usize, (p.y / TILE) as usize)),
+        }
     }
 
     /// Direction to the farthest point down the path field still in view.
@@ -315,10 +451,45 @@ fn dodge(w: &World, me: usize, p: &Player) -> Option<f32> {
             best = Some((t, along.signum()));
         }
     }
+    if best.is_none() && p.speed() > 60.0 {
+        // a foe's mine on our way
+        for m in w.s.mines.iter().filter(|m| w.foes(m.owner as usize, me)) {
+            let (rx, ry) = (m.x - p.x, m.y - p.y);
+            let t = (rx * p.vx + ry * p.vy) / (p.speed() * p.speed());
+            if (0.0..0.7).contains(&t) && (rx - p.vx * t).hypot(ry - p.vy * t) < 40.0 + p.radius() {
+                return Some(if p.vx * hx + p.vy * hy > 0.0 { -1.0 } else { 1.0 });
+            }
+        }
+    }
     best.map(|b| b.1)
 }
 
-fn pick_target(w: &World, me: usize, p: &Player) -> Option<usize> {
+/// The nearest pickup that is there to take, within `reach` px.
+fn nearest_pickup(w: &World, p: &Player, reach: f32) -> Option<(f32, f32)> {
+    let far = |c: (f32, f32)| (c.0 - p.x).hypot(c.1 - p.y);
+    w.s.spots.iter().filter(|s| s.ready.is_some()).map(|s| Arena::centre((s.tile.0 as usize, s.tile.1 as usize))).filter(|&c| far(c) < reach).min_by(|&a, &b| far(a).total_cmp(&far(b)))
+}
+
+/// A push away from walls within five tiles, up to about 1 long.
+fn off_walls(a: &Arena, x: f32, y: f32) -> (f32, f32) {
+    let mut v = (0.0, 0.0);
+    for k in 0..8 {
+        let ang = k as f32 / 8.0 * TAU;
+        let (dx, dy) = (ang.sin(), -ang.cos());
+        if let Some(d) = (1..=5).find(|&d| a.solid_at(x + dx * TILE * d as f32, y + dy * TILE * d as f32)) {
+            let f = (6 - d) as f32 / 10.0;
+            v = (v.0 - dx * f, v.1 - dy * f);
+        }
+    }
+    v
+}
+
+/// How far a bot fires: about the edge of a 100x30 screen.
+const SIGHT: f32 = 420.0;
+
+/// The foe to fight: in view, near, preferably the one we are on already
+/// or one a teammate is fighting, and not one still under spawn guard.
+fn pick_target(w: &World, me: usize, p: &Player, now: Option<usize>) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (j, t) in w.s.players.iter().enumerate() {
         let Some(t) = t else { continue };
@@ -327,8 +498,21 @@ fn pick_target(w: &World, me: usize, p: &Player) -> Option<usize> {
         }
         let d = (t.x - p.x).hypot(t.y - p.y);
         let seen = if t.shroud > 0.0 { 150.0 } else { 720.0 };
-        if d < seen && d < best.map_or(f32::MAX, |b| b.0) && w.arena.clear_line((p.x, p.y), (t.x, t.y)) {
-            best = Some((d, j));
+        if d >= seen {
+            continue;
+        }
+        let mut score = d;
+        if now == Some(j) {
+            score -= 120.0;
+        }
+        if t.guard > 0.0 {
+            score += 250.0;
+        }
+        if w.s.teams && w.s.players.iter().enumerate().any(|(k, q)| k != me && !w.foes(me, k) && q.as_ref().is_some_and(|q| q.alive && (q.x - t.x).hypot(q.y - t.y) < 420.0)) {
+            score -= 200.0;
+        }
+        if best.is_none_or(|b| score < b.0) && w.arena.clear_line((p.x, p.y), (t.x, t.y)) {
+            best = Some((score, j));
         }
     }
     best.map(|b| b.1)
@@ -452,6 +636,56 @@ mod tests {
         assert_eq!(dodge(&w, 0, w.player(0).unwrap()), None);
     }
 
+    /// Hurt, with a foe in view: the shelter picked is out of the foe's sight.
+    #[test]
+    fn hurt_bots_take_cover() {
+        let mut hidden = 0;
+        for seed in 0..20 {
+            let mut w = World::new("lattice", 5);
+            w.add_player("a".into(), true, Kind::Lance);
+            w.add_player("b".into(), true, Kind::Lance);
+            for _ in 0..60 {
+                w.step(1.0 / 60.0, &[]);
+            }
+            for s in w.s.spots.iter_mut() {
+                s.ready = None;
+            }
+            for (k, tile) in [(0usize, (26usize, 23usize)), (1, (44, 23))] {
+                let (x, y) = Arena::centre(tile);
+                let p = w.s.players[k].as_mut().unwrap();
+                (p.x, p.y, p.vx, p.vy) = (x, y, 0.0, 0.0);
+            }
+            w.s.players[0].as_mut().unwrap().energy = 150.0;
+            let mut b = Brain::new(Level::Hard, 77 + seed);
+            b.think(&w, 0, 1.0 / 60.0);
+            assert!(b.resting, "still fighting");
+            let foe = w.player(1).unwrap();
+            hidden += !w.arena.clear_line((foe.x, foe.y), Arena::centre(b.goal.unwrap())) as u32;
+        }
+        assert!(hidden >= 17, "in sight {} times of 20", 20 - hidden);
+    }
+
+    /// In a team the foe a teammate is on goes before a nearer one.
+    #[test]
+    fn teams_gang_up() {
+        let mut w = World::new("foundry", 1);
+        w.set_teams(true);
+        for name in &NAMES[..4] {
+            w.add_player((*name).into(), true, Kind::Lance);
+        }
+        for _ in 0..180 {
+            w.step(1.0 / 60.0, &[]);
+        }
+        // us at the middle, a foe on either side, a mate beyond the farther one
+        for (k, dx) in [(0usize, 0.0f32), (1, -240.0), (3, 300.0), (2, 380.0)] {
+            let (x, y) = Arena::centre((80, 80));
+            let p = w.s.players[k].as_mut().unwrap();
+            (p.x, p.y, p.guard) = (x + dx, y, 0.0);
+        }
+        // (the nearer foe is 620 px from the mate, the farther one 80)
+        assert_eq!(pick_target(&w, 0, w.player(0).unwrap(), None), Some(3));
+    }
+
     /// A quick look that bots fight: four of them for a simulated two
     /// minutes should shoot each other down a few times and take pickups.
     #[test]
@@ -516,45 +750,6 @@ mod soak {
                     }
                 }
                 assert!(matches >= 1, "{arena} teams {teams}: no match ended in three minutes");
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod balance {
-    use super::*;
-
-    /// A rough look at the ships, not a measurement: eight hard bots, two
-    /// of each ship, fixed ships, several five-minute matches; kills and
-    /// deaths per ship. `cargo test --release balance -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn balance() {
-        for arena in ["foundry", "lattice", "hollow"] {
-            let mut kills = [0u32; 4];
-            let mut deaths = [0u32; 4];
-            let players = match arena { "hollow" => 4, "lattice" => 6, _ => 8 };
-            for seed in 0..4u32 {
-                let mut w = World::new(arena, 100 + seed as u64);
-                let mut brains: Vec<Brain> = (0..players).map(|k| Brain::new(Level::Hard, 7 + seed * 31 + k as u32)).collect();
-                for (k, name) in NAMES.iter().take(players).enumerate() {
-                    w.add_player((*name).into(), true, ships::ALL[k % 4]);
-                }
-                w.s.kill_limit = u32::MAX;
-                for _ in 0..60 * 300 {
-                    let c: Vec<Controls> = brains.iter_mut().enumerate().map(|(i, b)| Controls { ship: None, ..b.think(&w, i, 1.0 / 60.0) }).collect();
-                    w.step(1.0 / 60.0, &c);
-                    w.events.clear();
-                }
-                for (k, p) in w.s.players.iter().flatten().enumerate() {
-                    kills[k % 4] += p.kills;
-                    deaths[k % 4] += p.deaths;
-                }
-            }
-            println!("{arena}:");
-            for k in 0..4 {
-                println!("  {:<7} kills {:>4} deaths {:>4}  k/d {:.2}", ships::ALL[k].stats().name, kills[k], deaths[k], kills[k] as f32 / deaths[k].max(1) as f32);
             }
         }
     }

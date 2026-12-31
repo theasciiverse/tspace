@@ -1,5 +1,9 @@
 //! The four ships. All numbers are tspace's own, tuned by feel: pixels,
 //! seconds, turns per second, energy points.
+//!
+//! What sets them apart is how long a push takes to tell (top speed over
+//! thrust): the Weaver half a second, the Dart three quarters, the Lance
+//! one, the Anvil more than one and a half. `measure::ship_table` prints it.
 
 use crate::zubspace::PlayerMovementTuning;
 use serde::{Deserialize, Serialize};
@@ -86,13 +90,13 @@ impl Kind {
 pub const STATS: [Stats; 4] = [
     Stats {
         name: "Dart",
-        blurb: "fast and fragile, quick light guns",
+        blurb: "quick, twitchy and fragile",
         radius: 9.0,
-        rotation: 0.80,
-        thrust: 420.0,
-        top_speed: 420.0,
-        burn_thrust: 700.0,
-        burn_speed: 600.0,
+        rotation: 0.95,
+        thrust: 620.0,
+        top_speed: 460.0,
+        burn_thrust: 950.0,
+        burn_speed: 640.0,
         burn_cost: 420.0,
         energy: 900.0,
         recharge: 270.0,
@@ -105,18 +109,18 @@ pub const STATS: [Stats; 4] = [
     },
     Stats {
         name: "Lance",
-        blurb: "the all-rounder, twin guns",
+        blurb: "long drifts, twin guns",
         radius: 11.0,
-        rotation: 0.62,
-        thrust: 330.0,
-        top_speed: 340.0,
-        burn_thrust: 560.0,
-        burn_speed: 500.0,
+        rotation: 0.66,
+        thrust: 360.0,
+        top_speed: 360.0,
+        burn_thrust: 620.0,
+        burn_speed: 520.0,
         burn_cost: 400.0,
         energy: 1200.0,
         recharge: 300.0,
-        bounce: 0.65,
-        gun: Gun { barrels: 2, speed: 850.0, damage: 70.0, cost: 36.0, delay: 0.17, life: 1.2, bounces: 0 },
+        bounce: 0.6,
+        gun: Gun { barrels: 2, speed: 850.0, damage: 78.0, cost: 36.0, delay: 0.17, life: 1.2, bounces: 0 },
         bomb: Bomb { speed: 520.0, damage: 620.0, radius: 48.0, cost: 300.0, delay: 0.9, bounces: 0 },
         mines: 2,
         mine_cost: 300.0,
@@ -124,17 +128,17 @@ pub const STATS: [Stats; 4] = [
     },
     Stats {
         name: "Anvil",
-        blurb: "slow and tough, heavy bouncing bombs",
+        blurb: "freight train, bouncing bombs",
         radius: 13.0,
-        rotation: 0.46,
-        thrust: 240.0,
-        top_speed: 270.0,
-        burn_thrust: 420.0,
-        burn_speed: 400.0,
+        rotation: 0.42,
+        thrust: 200.0,
+        top_speed: 320.0,
+        burn_thrust: 430.0,
+        burn_speed: 440.0,
         burn_cost: 420.0,
-        energy: 1800.0,
+        energy: 1750.0,
         recharge: 330.0,
-        bounce: 0.5,
+        bounce: 0.35,
         gun: Gun { barrels: 1, speed: 700.0, damage: 140.0, cost: 40.0, delay: 0.3, life: 1.4, bounces: 0 },
         bomb: Bomb { speed: 480.0, damage: 900.0, radius: 64.0, cost: 380.0, delay: 0.75, bounces: 1 },
         mines: 2,
@@ -143,17 +147,17 @@ pub const STATS: [Stats; 4] = [
     },
     Stats {
         name: "Weaver",
-        blurb: "mine-layer, shots that bounce off walls",
+        blurb: "turns on a coin, banked shots",
         radius: 11.0,
-        rotation: 0.72,
-        thrust: 310.0,
-        top_speed: 330.0,
-        burn_thrust: 540.0,
-        burn_speed: 480.0,
+        rotation: 0.84,
+        thrust: 540.0,
+        top_speed: 290.0,
+        burn_thrust: 760.0,
+        burn_speed: 430.0,
         burn_cost: 400.0,
         energy: 1250.0,
         recharge: 310.0,
-        bounce: 0.7,
+        bounce: 0.95,
         gun: Gun { barrels: 1, speed: 850.0, damage: 105.0, cost: 30.0, delay: 0.17, life: 1.8, bounces: 3 },
         bomb: Bomb { speed: 520.0, damage: 520.0, radius: 44.0, cost: 300.0, delay: 1.0, bounces: 0 },
         mines: 4,
@@ -174,6 +178,16 @@ pub fn outline(kind: Kind) -> &'static [(f32, f32)] {
         Kind::Anvil => &[(-0.45, -1.0), (0.45, -1.0), (1.0, -0.1), (1.0, 0.85), (-1.0, 0.85), (-1.0, -0.1)],
         // a diamond with forked prongs at the front
         Kind::Weaver => &[(-0.35, -1.25), (-0.15, -0.5), (0.15, -0.5), (0.35, -1.25), (0.9, 0.1), (0.0, 1.0), (-0.9, 0.1)],
+    }
+}
+
+/// Where the cockpit sits on the centre line, in the same units.
+pub fn cockpit(kind: Kind) -> f32 {
+    match kind {
+        Kind::Dart => -0.25,
+        Kind::Lance => -0.3,
+        Kind::Anvil => -0.45,
+        Kind::Weaver => 0.05,
     }
 }
 

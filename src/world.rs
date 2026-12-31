@@ -364,7 +364,8 @@ impl World {
     }
 
     fn spawn_point(&mut self, who: usize) -> (f32, f32) {
-        let enemies: Vec<(f32, f32)> = self.s.players.iter().enumerate().filter(|(i, _)| *i != who).filter_map(|(_, p)| p.as_ref()).filter(|p| p.alive).map(|p| (p.x, p.y)).collect();
+        // as far as chance allows from those who can shoot us
+        let enemies: Vec<(f32, f32)> = (0..MAX_PLAYERS).filter(|&i| self.foes(who, i)).filter_map(|i| self.player(i)).filter(|p| p.alive).map(|p| (p.x, p.y)).collect();
         let n = self.arena.spawns.len();
         let mut best = (f32::MIN, self.arena.spawns[0]);
         for _ in 0..4 {

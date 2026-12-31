@@ -4,12 +4,14 @@
 //! # comment
 //! name: Foundry
 //! about: big, for up to eight
+//! theme: ember
 //! ####...
 //! #..S.*.
 //! ```
 //!
-//! Comments (`# ` with a space), `name:` and `about:` (a short line for
-//! the title screen) come before the grid.
+//! Comments (`# ` with a space), `name:`, `about:` (a short line for the
+//! title screen) and `theme:` (the colours, see `render::theme`) come
+//! before the grid.
 //! `#` wall, `.` (or space) open, `S` spawn point, `*` pickup spot. Rows may
 //! differ in length; short rows are open to the right. Outside the grid is
 //! solid. `tools/gen_arenas.py` made the built-in ones; edit the text freely.
@@ -17,12 +19,24 @@
 pub const TILE: f32 = 16.0;
 
 /// The built-in arenas: id, text. `tools/gen_arenas.py` made them.
-pub const BUILTIN: &[(&str, &str)] = &[("foundry", include_str!("../arenas/foundry.txt")), ("hollow", include_str!("../arenas/hollow.txt")), ("lattice", include_str!("../arenas/lattice.txt"))];
+pub const BUILTIN: &[(&str, &str)] = &[
+    ("foundry", include_str!("../arenas/foundry.txt")),
+    ("carousel", include_str!("../arenas/carousel.txt")),
+    ("causeway", include_str!("../arenas/causeway.txt")),
+    ("lattice", include_str!("../arenas/lattice.txt")),
+    ("hollow", include_str!("../arenas/hollow.txt")),
+    ("warren", include_str!("../arenas/warren.txt")),
+];
+
+pub fn ids() -> Vec<&'static str> {
+    BUILTIN.iter().map(|(id, _)| *id).collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Arena {
     pub name: String,
     pub about: String,
+    pub theme: String,
     pub w: usize,
     pub h: usize,
     solid: Vec<bool>,
@@ -35,6 +49,7 @@ impl Arena {
     pub fn parse(text: &str) -> Result<Arena, String> {
         let mut name = String::from("Unnamed");
         let mut about = String::new();
+        let mut theme = String::new();
         let mut rows: Vec<&str> = Vec::new();
         for line in text.lines() {
             if rows.is_empty() {
@@ -47,6 +62,10 @@ impl Arena {
                 }
                 if let Some(n) = line.strip_prefix("about:") {
                     about = n.trim().to_string();
+                    continue;
+                }
+                if let Some(n) = line.strip_prefix("theme:") {
+                    theme = n.trim().to_string();
                     continue;
                 }
                 if line.trim().is_empty() {
@@ -79,7 +98,7 @@ impl Arena {
         if spawns.is_empty() {
             return Err(format!("arena {name} has no spawn points (S)"));
         }
-        Ok(Arena { name, about, w, h, solid, spawns, pickups })
+        Ok(Arena { name, about, theme, w, h, solid, spawns, pickups })
     }
 
     pub fn builtin(id: &str) -> Arena {
@@ -139,6 +158,40 @@ mod tests {
         let f = Arena::builtin("foundry");
         assert_eq!((f.w, f.h, f.name.as_str(), f.about.as_str()), (160, 160, "Foundry", "big, for up to eight"));
         assert_eq!(Arena::builtin("lattice").name, "Lattice");
+    }
+
+    /// The same for everybody: mirrored left to right and top to bottom.
+    /// And every spawn and pickup can be reached by the widest ship.
+    #[test]
+    fn builtins_are_fair_and_connected() {
+        for (id, _) in BUILTIN {
+            let a = Arena::builtin(id);
+            let (w, h) = (a.w as i32, a.h as i32);
+            for y in 0..h {
+                for x in 0..w {
+                    assert!(a.wall(x, y) == a.wall(w - 1 - x, y) && a.wall(x, y) == a.wall(x, h - 1 - y), "{id}: lopsided at {x},{y}");
+                }
+            }
+            for list in [&a.spawns, &a.pickups] {
+                for &(x, y) in list {
+                    assert!(list.contains(&(a.w - 1 - x, y)) && list.contains(&(x, a.h - 1 - y)), "{id}: {x},{y} has no mirror image");
+                }
+            }
+            // a tile with its eight neighbours open has room for any ship
+            let room = |x: i32, y: i32| (-1..=1).all(|dy| (-1..=1).all(|dx| !a.wall(x + dx, y + dy)));
+            let start = a.spawns[0];
+            let mut seen = vec![false; a.w * a.h];
+            let mut todo = vec![(start.0 as i32, start.1 as i32)];
+            while let Some((x, y)) = todo.pop() {
+                if !room(x, y) || std::mem::replace(&mut seen[(y * w + x) as usize], true) {
+                    continue;
+                }
+                todo.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+            }
+            for &(x, y) in a.spawns.iter().chain(&a.pickups) {
+                assert!(seen[y * a.w + x], "{id}: {x},{y} cannot be reached");
+            }
+        }
     }
 
     #[test]

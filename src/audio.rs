@@ -7,7 +7,8 @@
 //! Without an audio device, or with `--mute`, every call does nothing.
 
 use rodio::buffer::SamplesBuffer;
-use rodio::{MixerDeviceSink, Source};
+use rodio::mixer::Mixer;
+use rodio::Source;
 use std::f32::consts::TAU;
 use std::num::NonZero;
 use std::sync::Arc;
@@ -37,8 +38,8 @@ pub enum Sfx {
 const ALL_SFX: [Sfx; 13] = [Sfx::Gun, Sfx::GunFar, Sfx::Bomb, Sfx::Blast, Sfx::Hit, Sfx::Death, Sfx::MineSet, Sfx::Pickup, Sfx::Spawn, Sfx::Bounce, Sfx::Select, Sfx::Win, Sfx::Low];
 
 pub struct Audio {
-    // the sink must outlive everything playing on its mixer
-    sink: Option<MixerDeviceSink>,
+    /// The mixer of the device, which its own thread keeps open.
+    mixer: Option<Mixer>,
     bank: Vec<SamplesBuffer>,
     engine: Arc<AtomicU8>,
     silent: Arc<AtomicBool>,
@@ -48,45 +49,32 @@ pub struct Audio {
 
 impl Audio {
     pub fn new(muted: bool) -> Audio {
-        let sink = if muted {
-            None
-        } else {
-            match rodio::DeviceSinkBuilder::open_default_sink() {
-                Ok(mut s) => {
-                    s.log_on_drop(false);
-                    Some(s)
-                }
-                Err(e) => {
-                    log::warn!("no audio: {e}");
-                    None
-                }
-            }
-        };
+        let mixer = if muted { None } else { open_device() };
         let engine = Arc::new(AtomicU8::new(0));
         let silent = Arc::new(AtomicBool::new(false));
-        let bank = if sink.is_some() { ALL_SFX.iter().map(|&s| buffer(render_sfx(s))).collect() } else { Vec::new() };
-        if let Some(s) = &sink {
-            s.mixer().add(Engine::new(engine.clone(), silent.clone()));
+        let bank = if mixer.is_some() { ALL_SFX.iter().map(|&s| buffer(render_sfx(s))).collect() } else { Vec::new() };
+        if let Some(m) = &mixer {
+            m.add(Engine::new(engine.clone(), silent.clone()));
         }
-        Audio { sink, bank, engine, silent, muted, last: [None; ALL_SFX.len()] }
+        Audio { mixer, bank, engine, silent, muted, last: [None; ALL_SFX.len()] }
     }
 
     pub fn available(&self) -> bool {
-        self.sink.is_some()
+        self.mixer.is_some()
     }
 
     pub fn play(&mut self, sfx: Sfx, volume: f32) {
         if self.muted {
             return;
         }
-        let Some(sink) = &self.sink else { return };
+        let Some(mixer) = &self.mixer else { return };
         let i = ALL_SFX.iter().position(|&s| s == sfx).unwrap_or(0);
         let now = Instant::now();
         if self.last[i].is_some_and(|t| now.duration_since(t) < Duration::from_millis(40)) {
             return;
         }
         self.last[i] = Some(now);
-        sink.mixer().add(self.bank[i].clone().amplify(volume));
+        mixer.add(self.bank[i].clone().amplify(volume));
     }
 
     /// Your engine: 0 off, 1 thrust, 2 afterburner.
@@ -97,6 +85,37 @@ impl Audio {
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
         self.silent.store(self.muted, Ordering::Relaxed);
+    }
+}
+
+/// Opens the sound device on a thread of its own, which then keeps it.
+/// Where no sound server answers, the system's library now and then never
+/// comes back (about one start in 150), and the game must not wait for it.
+fn open_device() -> Option<Mixer> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || match rodio::DeviceSinkBuilder::open_default_sink() {
+        Ok(mut s) => {
+            s.log_on_drop(false);
+            if tx.send(Ok(s.mixer().clone())).is_ok() {
+                loop {
+                    std::thread::park();
+                }
+            }
+        }
+        Err(e) => {
+            let _ = tx.send(Err(e.to_string()));
+        }
+    });
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Ok(m)) => Some(m),
+        Ok(Err(e)) => {
+            log::warn!("no audio: {e}");
+            None
+        }
+        Err(_) => {
+            log::warn!("no audio: the device does not answer");
+            None
+        }
     }
 }
 

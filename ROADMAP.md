@@ -27,7 +27,7 @@ All eight phases built on 2026-11-07 as v0.1.0; play-testing comes next.
 - [x] Guest-side prediction of the guest's own ship (2026-11-07)
 - [x] Gamepad, gilrs as Panzer (2026-11-07)
 - [x] Second arena, Hollow, for two to four (2026-11-07)
-- More ships, arenas and pickups
+- More ships and pickups
 - [x] Team mode, Red against Blue (2026-11-07)
 - zubspace.gg backend, only with Peter's agreement
 
@@ -55,3 +55,15 @@ All eight phases built on 2026-11-07 as v0.1.0; play-testing comes next.
 - Hit flash, low-energy warning, kill streaks, and the camera follows
   your killer while you wait to fly again
 - The title remembers your settings and pilot name
+
+## 0.4.0: built, not released
+
+- A new look: solid, lit walls, six color themes, floor marks, wakes,
+  blasts that light the room, wrecks and scorch marks, filled ships
+- Arrows to ships just off the screen, smoke from badly hit ships
+- Four ships that fly differently, not just at different speeds
+- Bots that hunt by radar, slide, take cover, fetch pickups and gang up
+- Three new arenas: Carousel, Causeway and Warren
+- `--fps`, `--seed` and `--quit-after`
+- No more hang at the start when no sound server answers
+- Protocol 7: everybody in a game needs 0.4.0

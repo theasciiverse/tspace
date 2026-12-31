@@ -20,8 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 pub const DT: f32 = 1.0 / 60.0;
-/// The title backdrop's arena.
-pub const DEMO_ARENA: &str = "foundry";
+/// The title backdrop's arena, and the one a first game is played in.
+pub const DEMO_ARENA: &str = "carousel";
 const FEED_FOR: f32 = 6.0;
 pub const TOAST_FOR: f32 = 4.0;
 /// Frames to guests every this many ticks (60 Hz / 2 = 30 Hz).
@@ -31,9 +31,79 @@ const FRAME_EVERY: u64 = 2;
 mod tests {
     use super::*;
 
+    /// Stills of real play, for looking at: bots on `TSPACE_LOOK`'s arenas
+    /// (`dir;arena,arena;WxH,WxH;seconds,seconds;teams`), each frame a text
+    /// file of cells that `tools/look.py` turns into a PNG.
+    /// `TSPACE_LOOK='target/tmp/look;foundry;100x30;12' cargo test --release look -- --ignored`
+    #[test]
+    #[ignore]
+    fn look() {
+        use ratatui::style::Color;
+        let Ok(spec) = std::env::var("TSPACE_LOOK") else { return };
+        let mut parts = spec.split(';');
+        let mut list = |d: &str| parts.next().filter(|v| !v.is_empty()).unwrap_or(d).split(',').map(str::to_string).collect::<Vec<_>>();
+        let dir = list("target/tmp/look").remove(0);
+        let (arenas, sizes, times) = (list("foundry"), list("100x30"), list("12"));
+        let teams = list("no")[0] == "teams";
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex = |c: Color, d: &str| if let Color::Rgb(r, g, b) = c { format!("{r:02x}{g:02x}{b:02x}") } else { d.to_string() };
+        for a in &arenas {
+            let arena = crate::arena::BUILTIN.iter().map(|(id, _)| *id).find(|id| id == a).unwrap();
+            let settings = Settings { arena, teams, bots: 7, level: Level::Hard, seed: Some(4242), ..Settings::default() };
+            let mut g = Game::new(Start::Demo, settings, true);
+            let (mut input, mut audio) = (Input::new(true), Audio::new(true));
+            let mut t = 0.0f32;
+            for at in &times {
+                while t < at.parse::<f32>().unwrap() {
+                    g.tick(&mut input, &mut audio);
+                    t += DT;
+                }
+                for size in &sizes {
+                    let (w, h) = size.split_once('x').unwrap();
+                    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w.parse().unwrap(), h.parse().unwrap())).unwrap();
+                    term.draw(|f| crate::hud::draw(f, &g)).unwrap();
+                    let buf = term.backend().buffer();
+                    let mut out = format!("{w} {h}\n");
+                    for c in buf.content() {
+                        out += &format!("{} {} {}\n", hex(c.fg, "d7dceb"), hex(c.bg, "000000"), c.symbol());
+                    }
+                    std::fs::write(format!("{dir}/{a}-{size}-{at}.cells"), out).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Which seeds make a lively 11 seconds of `--demo` for the preview.
+    /// `cargo test --release scout -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn scout() {
+        for (arena, teams) in [("carousel", false), ("causeway", true), ("foundry", false), ("hollow", false), ("lattice", false), ("warren", false)] {
+            let mut found: Vec<(i32, u64)> = (1..=60)
+                .map(|seed| {
+                    let mut g = Game::new(Start::Demo, Settings { arena, teams, level: Level::Hard, seed: Some(seed), ..Settings::default() }, true);
+                    let (mut input, mut audio) = (Input::new(true), Audio::new(true));
+                    let (mut score, mut quiet, mut cuts) = (0, 0, 0);
+                    for _ in 0..11 * 60 {
+                        let (was, deaths) = (g.me, g.world.s.players.iter().map(|p| p.as_ref().map_or(0, |p| p.deaths)).collect::<Vec<_>>());
+                        g.tick(&mut input, &mut audio);
+                        let Some(me) = g.world.player(g.me) else { continue };
+                        let on = |p: &crate::world::Player| (p.x - me.x).abs() < 340.0 && (p.y - me.y).abs() < 200.0;
+                        score += g.world.s.players.iter().zip(&deaths).filter(|(p, d)| p.as_ref().is_some_and(|p| p.deaths > **d && on(p))).count() as i32 * 100;
+                        quiet += (g.world.s.players.iter().flatten().filter(|p| p.alive && on(p)).count() < 2) as i32;
+                        cuts += (was != g.me) as i32;
+                    }
+                    (score - quiet - cuts * 40, seed)
+                })
+                .collect();
+            found.sort_by_key(|f| -f.0);
+            println!("{arena} teams {teams}: {:?}", &found[..6]);
+        }
+    }
+
     #[test]
     fn settings_round_trip() {
-        let s = Settings { name: "Ace Pilot".into(), arena: "lattice", teams: true, bots: 3, level: Level::Hard, ship: Kind::Weaver };
+        let s = Settings { name: "Ace Pilot".into(), arena: "lattice", teams: true, bots: 3, level: Level::Hard, ship: Kind::Weaver, seed: None };
         let back = Settings::parse(&s.to_text());
         assert_eq!((back.name.as_str(), back.arena, back.teams, back.bots, back.level, back.ship), ("Ace Pilot", "lattice", true, 3, Level::Hard, Kind::Weaver));
         assert_eq!(clean_name("  a very long pilot name\t"), "a very long");
@@ -62,7 +132,7 @@ pub const PAUSE_MENU: [&str; 2] = ["Back to the game", "Leave"];
 pub enum Start {
     Title,
     Solo,
-    /// Bots only, the camera on the leader (catalog preview, attract mode).
+    /// Bots only, the camera where the fight is (catalog preview, attract mode).
     Demo,
     Host,
     Browse,
@@ -77,11 +147,13 @@ pub struct Settings {
     pub bots: usize,
     pub level: Level,
     pub ship: Kind,
+    /// A fixed random seed (`--seed`), for recordings; never saved.
+    pub seed: Option<u64>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { name: String::new(), arena: DEMO_ARENA, teams: false, bots: 5, level: Level::Medium, ship: Kind::Lance }
+        Settings { name: String::new(), arena: DEMO_ARENA, teams: false, bots: 5, level: Level::Medium, ship: Kind::Lance, seed: None }
     }
 }
 
@@ -202,6 +274,8 @@ pub struct Game {
     pub exact_keys: bool,
     /// Watching a bots-only match.
     pub spectate: bool,
+    /// Watching: seconds since the pilot in view last had company.
+    quiet: f32,
     /// A gamepad is connected (no keyboard tip needed).
     pub pad: bool,
     /// The low-energy beep has sounded for this dip.
@@ -225,7 +299,7 @@ fn player_name(chosen: &str) -> String {
 
 impl Game {
     pub fn new(start: Start, settings: Settings, exact_keys: bool) -> Game {
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        let seed = settings.seed.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64));
         let name = player_name(&settings.name);
         let mut g = Game {
             phase: Phase::Title,
@@ -250,6 +324,7 @@ impl Game {
             exit: false,
             exact_keys,
             spectate: false,
+            quiet: 0.0,
             pad: false,
             low_warned: false,
             pending: Vec::new(),
@@ -350,16 +425,39 @@ impl Game {
             self.add_bot();
         }
         self.me = 0;
+        // open on ships in flight
+        for _ in 0..150 {
+            self.simulate(None);
+            self.fx.step(DT, &self.world);
+        }
+        self.world.events.clear();
+        self.quiet = 9.0;
+        self.follow_action();
         self.spectate = true;
         self.set_phase(Phase::Play);
     }
 
-    /// Keep the camera on a living pilot, the best placed first.
-    fn follow_leader(&mut self) {
-        if self.world.player(self.me).is_none_or(|p| !p.alive)
-            && let Some(&i) = self.world.ranking().iter().find(|&&i| self.world.player(i).is_some_and(|p| p.alive))
-        {
-            self.me = i;
+    /// Keep the camera where something happens: stay with a pilot while
+    /// there is a foe on the screen, else cut to the busiest one.
+    fn follow_action(&mut self) {
+        let w = &self.world;
+        let busy = |i: usize| {
+            let Some(p) = w.player(i).filter(|p| p.alive) else { return -1.0 };
+            let near = |j: &usize| w.foes(i, *j) && w.player(*j).is_some_and(|q| q.alive && (q.x - p.x).abs() < 340.0 && (q.y - p.y).abs() < 200.0);
+            (0..MAX_PLAYERS).filter(near).count() as f32 + p.streak as f32 * 0.1
+        };
+        let now = busy(self.me);
+        self.quiet = if now >= 1.0 { 0.0 } else { self.quiet + DT };
+        if now >= 0.0 && self.quiet < 1.5 {
+            return;
+        }
+        if let Some(best) = (0..MAX_PLAYERS).max_by(|&a, &b| busy(a).total_cmp(&busy(b))).filter(|&i| busy(i) >= 1.0 || (now < 0.0 && busy(i) >= 0.0)) {
+            // a shot-down pilot's end is worth a moment
+            if now < 0.0 && w.player(self.me).is_some_and(|p| p.deaths > 0 && p.respawn > 2.0) {
+                return;
+            }
+            self.me = best;
+            self.quiet = 0.0;
         }
     }
 
@@ -367,7 +465,7 @@ impl Game {
         self.role = Role::Solo;
         self.start_play();
         let goal = if self.world.s.teams { format!("Red against Blue, first team to {} kills", self.world.s.kill_limit) } else { format!("first to {} kills wins", self.world.s.kill_limit) };
-        self.say(format!("{} bots, {} — {goal}", self.settings.bots, self.settings.level.name()));
+        self.say(format!("{} bots, {}: {goal}", self.settings.bots, self.settings.level.name()));
     }
 
     fn host(&mut self) {
@@ -456,7 +554,7 @@ impl Game {
             self.fx.event(e, &self.world, self.me);
         }
         self.fx.step(DT, &self.world);
-        self.follow_leader();
+        self.follow_action();
         if self.help {
             return;
         }
@@ -609,7 +707,7 @@ impl Game {
         } else if !frozen {
             if self.spectate {
                 self.simulate(None);
-                self.follow_leader();
+                self.follow_action();
             } else {
                 self.simulate(Some(mine));
             }

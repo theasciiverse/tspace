@@ -36,6 +36,7 @@ pub fn draw(f: &mut Frame, g: &Game) {
     let centre = camera_centre(g);
     let cam = render::draw_world(f.buffer_mut(), view, &g.world, g.me, centre, &g.fx);
     if playing {
+        render::draw_pointers(f.buffer_mut(), view, &g.world, g.me, cam);
         render::draw_names(f.buffer_mut(), view, &g.world, g.me, cam);
         radar(f, g, view);
         feed(f, g, view);
@@ -126,6 +127,7 @@ fn feed(f: &mut Frame, g: &Game, view: Rect) {
         let colour = if age < 4.0 { TEXT } else { MUTED };
         let w = (line.chars().count() as u16 + 1).min(view.width / 2);
         let area = Rect { x: view.x + 1, y: view.y + k as u16, width: w, height: 1 };
+        f.render_widget(Clear, area);
         f.render_widget(Paragraph::new(line.as_str()).style(Style::default().fg(colour).bg(INK)), area);
     }
 }
@@ -138,6 +140,7 @@ fn toast(f: &mut Frame, g: &Game, full: Rect) {
     let w = (msg.chars().count() as u16 + 4).min(full.width - 2);
     let y = if g.phase == Phase::Play { full.y + full.height / 4 } else { full.y + 1 };
     let area = Rect { x: full.x + (full.width - w) / 2, y, width: w, height: 1 };
+    f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(msg.as_str()).alignment(Alignment::Center).style(Style::default().fg(INK).bg(ACCENT)), area);
 }
 
@@ -213,7 +216,7 @@ fn dead(f: &mut Frame, g: &Game, p: &crate::world::Player, full: Rect) {
     }
     let lines = vec![
         Line::from(Span::styled(headline, Style::default().fg(WARN).add_modifier(Modifier::BOLD))),
-        Line::from(format!("Back in {:.1}s as {} — {}", p.respawn.max(0.0), p.kind.stats().name, p.kind.stats().blurb)),
+        Line::from(format!("Back in {:.1}s as {}: {}", p.respawn.max(0.0), p.kind.stats().name, p.kind.stats().blurb)),
         Line::from(""),
         Line::from(ship_spans),
         hint_line(" 1-4 picks a ship for your next life"),
@@ -277,7 +280,7 @@ fn pause(f: &mut Frame, g: &Game, k: usize, full: Rect) {
 
 fn title(f: &mut Frame, g: &Game, full: Rect) {
     let mut lines: Vec<Line> = BANNER.iter().map(|b| Line::from(Span::styled(b.to_string(), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)))).collect();
-    lines.push(hint_line("zero-friction arena dogfights in Braille"));
+    lines.push(hint_line("zero-friction dogfights in Braille"));
     lines.push(Line::from(""));
     for (i, item) in MENU.iter().enumerate() {
         let value = match i {
@@ -384,7 +387,6 @@ mod tests {
     use crate::bots::Level;
     use crate::game::{Settings, Start};
     use crate::input::Input;
-    use crate::ships::Kind;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -393,7 +395,7 @@ mod tests {
     #[test]
     #[ignore]
     fn draw_time() {
-        let settings = Settings { name: String::new(), arena: "foundry", teams: false, bots: 7, level: Level::Hard, ship: Kind::Lance };
+        let settings = Settings { arena: "foundry", teams: false, bots: 7, level: Level::Hard, ..Settings::default() };
         let mut g = Game::new(Start::Demo, settings, true);
         let (mut input, mut audio) = (Input::new(true), Audio::new(true));
         for _ in 0..600 {
@@ -410,12 +412,13 @@ mod tests {
         }
     }
 
-    /// The whole screen draws, in both modes and both arenas, at the
+    /// The whole screen draws, in both modes and every arena, at the
     /// recording size and a small one, with the scores card up.
     #[test]
     fn screens_draw() {
-        for (arena, teams) in [("foundry", false), ("hollow", true), ("lattice", false)] {
-            let settings = Settings { name: String::new(), arena, teams, bots: 5, level: Level::Hard, ship: Kind::Lance };
+        for (k, (arena, _)) in crate::arena::BUILTIN.iter().enumerate() {
+            let teams = k % 2 == 1;
+            let settings = Settings { arena, teams, bots: 5, level: Level::Hard, ..Settings::default() };
             let mut g = Game::new(Start::Demo, settings, true);
             let (mut input, mut audio) = (Input::new(true), Audio::new(true));
             for _ in 0..600 {
