@@ -5,7 +5,7 @@ public beta 1996, released 1997), the zero-friction multiplayer space
 shooter, drawn in Braille in the terminal. It is built on the MIT code of
 **Zubspace**, Peter Kieltyka's Rust remake of SubSpace for the browser.
 
-**Status:** 2026-12-31: 0.4.0 built on branch `next`, not released yet (new
+**Status:** 2026-12-31: 0.4.0 released (new
 look, retuned ships, new bots, three more arenas; protocol 7). 2026-11-08: v0.3.0 released (six platforms), repo public, in
 the live catalog (team mode,
 Lattice, Repulsor, smarter bots on top of 0.2.0's gamepad, guest
