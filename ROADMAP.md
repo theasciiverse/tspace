@@ -56,7 +56,7 @@ All eight phases built on 2026-11-07 as v0.1.0; play-testing comes next.
   your killer while you wait to fly again
 - The title remembers your settings and pilot name
 
-## 0.4.0: built, not released
+## 0.4.0: released 2026-12-31
 
 - A new look: solid, lit walls, six color themes, floor marks, wakes,
   blasts that light the room, wrecks and scorch marks, filled ships
